@@ -20,7 +20,7 @@ const CONFIG = {
   MAX_CLEANUP_DISPLAY: 20,
   CLEANUP_LOCK_TTL_SECONDS: 1800, // /cleanup 防并发锁 30 分钟
   MAX_RETRY_ATTEMPTS: 3,
-  THREAD_HEALTH_TTL_MS: 60000,
+  THREAD_HEALTH_TTL_MS: 3600000, // 1h
   // ---- Turnstile 人机验证 ----
   TURNSTILE_LINK_TTL_SECONDS: 300, // 验证链接有效期 5 分钟
   // ---- 智能内容过滤 ----
@@ -533,6 +533,7 @@ function shuffleArray(arr) {
   return array;
 }
 
+const rateLimitMap = new Map(); // 速率限制：实例内内存计数，不读写 KV
 // 速率限制检查
 async function checkRateLimit(
   userId,
@@ -542,15 +543,16 @@ async function checkRateLimit(
   window = 60,
 ) {
   const key = `ratelimit:${action}:${userId}`;
-  const countStr = await env.TOPIC_MAP.get(key);
-  const count = parseInt(countStr || "0");
+  const now = Date.now(); let entry = rateLimitMap.get(key);
+  if (!entry || entry.expiresAt <= now) { entry = { count: 0, expiresAt: 0 }; rateLimitMap.set(key, entry); }
 
-  if (count >= limit) {
+  if (entry.count >= limit) {
     return { allowed: false, remaining: 0 };
   }
 
-  await env.TOPIC_MAP.put(key, String(count + 1), { expirationTtl: window });
-  return { allowed: true, remaining: limit - count - 1 };
+  entry.count += 1; entry.expiresAt = now + window * 1000; // 放行时刷新过期，与原 KV TTL 行为一致
+  if (rateLimitMap.size > 1000) { for (const [k, v] of rateLimitMap) if (v.expiresAt <= now) rateLimitMap.delete(k); }
+  return { allowed: true, remaining: limit - entry.count };
 }
 
 export default {
@@ -627,7 +629,7 @@ export default {
     const msg = update.message;
     if (!msg) return new Response("OK");
 
-    ctx.waitUntil(flushExpiredMediaGroups(normalizedEnv, Date.now()));
+    if (msg.media_group_id) ctx.waitUntil(flushExpiredMediaGroups(normalizedEnv, Date.now()));
 
     if (msg.chat && msg.chat.type === "private") {
       try {
