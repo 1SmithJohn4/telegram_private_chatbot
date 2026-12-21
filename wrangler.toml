@@ -11,7 +11,7 @@ keep_vars = true
 # （后台 Storage & Databases -> KV -> 点进 TOPIC_MAP 命名空间 -> 复制 ID）
 [[kv_namespaces]]
 binding = "TOPIC_MAP"
-id = "5fa2dd14a6414d428ad8ab30309f678b"
+id = "d60480a2ca78461da1c2c1ede44f8e12"
 
 # 建议在 Cloudflare 后台 Worker Settings -> Variables 中配置：
 #   必需：BOT_TOKEN、SUPERGROUP_ID（keep_vars = true 可保护这些变量不被部署清除）
