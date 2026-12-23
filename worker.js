@@ -222,6 +222,21 @@ async function safeGetJSON(env, key, defaultValue = null) {
   }
 }
 
+// 广告拦截统计：失败静默，绝不影响消息处理主流程
+async function bumpStat(env, field) {
+  try {
+    const stats = (await safeGetJSON(env, "stats:filter", null)) || {
+      blocked: 0,
+      gray: 0,
+      banned: 0,
+      since: new Date().toISOString(),
+    };
+    if (!stats.since) stats.since = new Date().toISOString();
+    stats[field] = (stats[field] || 0) + 1;
+    await env.TOPIC_MAP.put("stats:filter", JSON.stringify(stats));
+  } catch (e) {}
+}
+
 function normalizeTgDescription(description) {
   return (description || "").toString().toLowerCase();
 }
@@ -844,9 +859,11 @@ async function forwardToTopic(msg, userId, key, env, ctx) {
   // ---- 智能内容过滤：识别广告/引流/不良内容，拦截并警告 ----
   const filterResult = filterMessage(msg);
   if (filterResult.action === "block") {
+  await bumpStat(env, "blocked");
     const strikeKey = `strikes:${userId}`;
     const strikes = parseInt((await env.TOPIC_MAP.get(strikeKey)) || "0") + 1;
     if (strikes >= CONFIG.FILTER_STRIKE_LIMIT) {
+  await bumpStat(env, "banned");
       await env.TOPIC_MAP.put(`banned:${userId}`, "1");
     } else {
       await env.TOPIC_MAP.put(strikeKey, String(strikes), {
@@ -888,6 +905,7 @@ async function forwardToTopic(msg, userId, key, env, ctx) {
     return "blocked";
   }
   if (filterResult.action === "flag") {
+  await bumpStat(env, "gray");
     // 灰区消息：命中中危特征，统一转发到【疑似异常信息】话题（自动创建），
     // 不再进入用户自己的话题，便于管理员集中甄别。
     try {
@@ -1075,6 +1093,7 @@ async function handleAdminReply(msg, env, ctx) {
       "🛠️ **通用**",
       "• `/help` — 显示本帮助信息",
       "• `/cleanup` — 扫描并清理已失效的用户话题记录",
+  "• `/stats` — 查看广告拦截统计",
       "",
       "💬 **话题管理**（进入对应用户话题后使用）",
       "• `/info` — 查看当前用户的信息与状态",
@@ -1096,7 +1115,33 @@ async function handleAdminReply(msg, env, ctx) {
     return;
   }
 
-  // 【修复】允许在任何话题执行 /cleanup 命令
+  // /stats 与 /cleanup 均可在任意话题执行
+  if (text === "/stats") {
+  const stats = await safeGetJSON(env, "stats:filter", null);
+  const lines = stats
+  ? [
+  "📊 广告拦截统计",
+  "拦截：" + (stats.blocked || 0) + " 条",
+  "灰区：" + (stats.gray || 0) + " 条",
+  "自动封禁：" + (stats.banned || 0) + " 人",
+  "统计起始：" + (stats.since || "未知"),
+  ]
+  : [
+  "📊 广告拦截统计",
+  "拦截：0 条",
+  "灰区：0 条",
+  "自动封禁：0 人",
+  "统计从现在开始（尚无拦截记录）",
+  ];
+  await tgCall(env, "sendMessage", {
+  chat_id: env.SUPERGROUP_ID,
+  parse_mode: "Markdown",
+  message_thread_id: threadId,
+  text: lines.join("\n"),
+  });
+  return;
+  }
+
   if (text === "/cleanup") {
     // /cleanup 可能处理较久，使用 waitUntil 防止 webhook 请求超时导致“卡住”
     ctx.waitUntil(handleCleanupCommand(threadId, env));
